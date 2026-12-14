@@ -145,6 +145,83 @@ func BenchmarkClientGetTimeoutFastServer(b *testing.B) {
 	})
 }
 
+// unpooledFakeClientConn stays out of fakeClientConnPool, whose connections
+// all answer with the response of the benchmark that made them, and allocates
+// no address, so that a benchmark only reports the allocations of the client.
+type unpooledFakeClientConn struct {
+	fakeClientConn
+}
+
+var unpooledFakeClientConnAddr net.Addr = &net.TCPAddr{IP: []byte{1, 2, 3, 4}, Port: 8765}
+
+func (c *unpooledFakeClientConn) Close() error {
+	return nil
+}
+
+func (c *unpooledFakeClientConn) LocalAddr() net.Addr {
+	return unpooledFakeClientConnAddr
+}
+
+func (c *unpooledFakeClientConn) RemoteAddr() net.Addr {
+	return unpooledFakeClientConnAddr
+}
+
+// BenchmarkClientDoStreamBodyIf compares a buffered response with a response
+// that StreamBodyIf keeps buffered while streaming is enabled, and with a
+// streamed one.
+func BenchmarkClientDoStreamBodyIf(b *testing.B) {
+	body := bytes.Repeat([]byte("a"), 1024)
+	s := fmt.Appendf(nil, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+
+	for _, bc := range []struct {
+		streamBodyIf func(*ResponseHeader) bool
+		name         string
+		streamBody   bool
+	}{
+		{name: "buffered"},
+		{name: "streamBodyIf=buffer", streamBody: true, streamBodyIf: neverStreamBody},
+		{name: "stream", streamBody: true},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			c := &HostClient{
+				Addr: "example.com:80",
+				Dial: func(string) (net.Conn, error) {
+					return &unpooledFakeClientConn{fakeClientConn{s: s, ch: make(chan struct{}, 1)}}, nil
+				},
+			}
+			b.ReportAllocs()
+			b.RunParallel(func(pb *testing.PB) {
+				var req Request
+				req.SetRequestURI("http://example.com/aaa/bbb")
+				var resp Response
+				for pb.Next() {
+					resp.StreamBody = bc.streamBody
+					resp.StreamBodyIf = bc.streamBodyIf
+					if err := c.Do(&req, &resp); err != nil {
+						b.Fatalf("unexpected error: %v", err)
+					}
+					if resp.IsBodyStream() != (bc.streamBody && bc.streamBodyIf == nil) {
+						b.Fatalf("unexpected body stream %T", resp.BodyStream())
+					}
+					n := int64(len(resp.bodyBytes()))
+					if resp.IsBodyStream() {
+						var err error
+						if n, err = io.Copy(io.Discard, resp.BodyStream()); err != nil {
+							b.Fatalf("unexpected body stream error: %v", err)
+						}
+						if err = resp.CloseBodyStream(); err != nil {
+							b.Fatalf("unexpected close error: %v", err)
+						}
+					}
+					if n != int64(len(body)) {
+						b.Fatalf("unexpected response body size %d. Expected %d", n, len(body))
+					}
+				}
+			})
+		})
+	}
+}
+
 func fasthttpEchoHandler(ctx *RequestCtx) {
 	ctx.Success("text/plain", ctx.RequestURI())
 }

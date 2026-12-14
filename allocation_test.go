@@ -78,6 +78,49 @@ func TestAllocationClient(t *testing.T) {
 	}
 }
 
+func TestAllocationClientStreamBodyIf(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("cannot listen: %v", err)
+	}
+	defer ln.Close()
+
+	s := &Server{
+		Handler: func(ctx *RequestCtx) {
+			ctx.SetStatusCode(StatusOK)
+			ctx.SetBodyString("Hello, World!")
+			ctx.Response.Header.Set("Content-Type", "text/plain; charset=utf-8")
+		},
+	}
+	go s.Serve(ln) //nolint:errcheck
+
+	c := &Client{}
+	url := "http://test:test@" + ln.Addr().String() + "/foo?bar=baz"
+
+	n := testing.AllocsPerRun(100, func() {
+		req := AcquireRequest()
+		res := AcquireResponse()
+
+		req.SetRequestURI(url)
+		req.Header.Add("Foo", "bar")
+		res.StreamBody = true
+		res.StreamBodyIf = neverStreamBody
+		if err := c.Do(req, res); err != nil {
+			t.Fatal(err)
+		}
+		if res.IsBodyStream() {
+			t.Fatalf("unexpected body stream %T", res.BodyStream())
+		}
+
+		ReleaseRequest(req)
+		ReleaseResponse(res)
+	})
+
+	if n != 0 {
+		t.Fatalf("expected 0 allocations, got %f", n)
+	}
+}
+
 func TestAllocationURI(t *testing.T) {
 	uri := []byte("http://username:password@hello.%e4%b8%96%e7%95%8c.com/some/path?foo=bar#test")
 
