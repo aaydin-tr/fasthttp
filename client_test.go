@@ -2627,12 +2627,19 @@ func TestPipelineClientDeadlineMethodsPreserveStreamBody(t *testing.T) {
 			req.SetRequestURI("http://example.com/")
 			var resp Response
 			resp.StreamBody = true
+			resp.SetStreamBodyIf(func(*ResponseHeader) bool {
+				t.Error("PipelineClient called streamBodyIf")
+				return false
+			})
 
 			if err := tc.do(&client, &req, &resp); err != nil {
 				t.Fatalf("request failed: %v", err)
 			}
 			if !resp.StreamBody || !resp.IsBodyStream() {
 				t.Fatalf("stream body setting was lost: enabled=%v, stream=%T", resp.StreamBody, resp.BodyStream())
+			}
+			if resp.streamBodyIf == nil {
+				t.Fatal("streamBodyIf was lost")
 			}
 			body, err := io.ReadAll(resp.BodyStream())
 			if err != nil {

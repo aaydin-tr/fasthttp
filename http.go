@@ -144,6 +144,9 @@ type Response struct {
 	// completionCallback is called by Reset, see SetCompletionCallback.
 	completionCallback func()
 
+	// streamBodyIf limits StreamBody, see SetStreamBodyIf.
+	streamBodyIf func(header *ResponseHeader) bool
+
 	// vec backs the header and body pair handed to writev, inline so that
 	// forming it costs no allocation; bufs is the slice WriteTo consumes.
 	vec  [2][]byte
@@ -164,30 +167,6 @@ type Response struct {
 	// Do method returns aren't handled by that client's retry callbacks.
 	// Use SetBodyStream to set the body stream when writing a response.
 	StreamBody bool
-
-	// StreamBodyIf limits StreamBody to the responses it returns true for.
-	//
-	// When streaming is enabled, by StreamBody or by the client's
-	// StreamResponseBody, and StreamBodyIf is set, it is called after the
-	// response header has been read and before the body is. If it returns
-	// true the body is streamed. If it returns false the body is read into
-	// memory as if streaming were disabled: maxBodySize and the client's
-	// MaxResponseBodySize apply, a client Do method returns the body read
-	// errors, which its retry callbacks handle, and the response has no
-	// body stream.
-	//
-	// header.ContentLength() is -1 for a chunked body and -2 for a body that
-	// ends when the connection is closed. header is only valid until
-	// StreamBodyIf returns.
-	//
-	// StreamBodyIf isn't called for a response without a body: a response to
-	// a HEAD request, a 1xx, 204 or 304 response, a 2xx response to CONNECT,
-	// or any response when SkipBody is set. It isn't called by
-	// PipelineClient, which buffers every body.
-	//
-	// Reset clears StreamBodyIf and CopyTo doesn't copy it. The clients keep
-	// it across the retries and redirects of one call.
-	StreamBodyIf func(header *ResponseHeader) bool
 
 	// Response.Read() skips reading body if set to true.
 	// Use it for reading HEAD responses.
@@ -1735,7 +1714,7 @@ func (resp *Response) Reset() {
 	resp.laddr = nil
 	resp.ImmediateHeaderFlush = false
 	resp.StreamBody = false
-	resp.StreamBodyIf = nil
+	resp.streamBodyIf = nil
 	if cb := resp.completionCallback; cb != nil {
 		resp.completionCallback = nil
 		cb()
@@ -1760,6 +1739,34 @@ func (resp *Response) Reset() {
 // Setting a callback replaces the previous one. Pass nil to remove it.
 func (resp *Response) SetCompletionCallback(callback func()) {
 	resp.completionCallback = callback
+}
+
+// SetStreamBodyIf limits StreamBody to the responses streamBodyIf returns true
+// for.
+//
+// When streaming is enabled, by StreamBody or by the client's
+// StreamResponseBody, streamBodyIf is called after the response header has been
+// read and before the body is. If it returns true the body is streamed. If it
+// returns false the body is read into memory as if streaming were disabled:
+// maxBodySize and the client's MaxResponseBodySize apply, and the response has
+// no body stream.
+//
+// header.ContentLength() is -1 for a chunked body and -2 for a body that ends
+// when the connection is closed. header is only valid until streamBodyIf
+// returns.
+//
+// Read, ReadLimitBody and the client methods don't call streamBodyIf for a
+// response without a body: a response to a HEAD request, a 1xx, 204 or 304
+// response, a 2xx response to CONNECT, or any response when SkipBody is set.
+// ReadBody doesn't check for these, so calling it directly calls streamBodyIf
+// for them too. PipelineClient never calls it, because it buffers every body.
+//
+// Reset removes the function and CopyTo doesn't copy it. The clients keep it
+// across the retries and redirects of one call.
+//
+// Setting a function replaces the previous one. Pass nil to remove it.
+func (resp *Response) SetStreamBodyIf(streamBodyIf func(header *ResponseHeader) bool) {
+	resp.streamBodyIf = streamBodyIf
 }
 
 func (resp *Response) resetSkipHeader() {
@@ -2029,8 +2036,7 @@ func (req *Request) ContinueReadBodyStream(r *bufio.Reader, maxBodySize int, pre
 // maxBodySize when reading responses from untrusted sources.
 // If StreamBody is true, the caller must not read from or reuse r until
 // BodyStream is fully read or CloseBodyStream is called.
-// A body that StreamBodyIf returns false for is read as if StreamBody were
-// false.
+// SetStreamBodyIf limits this to some responses.
 //
 // io.EOF is returned if r is closed before reading the first header byte.
 func (resp *Response) Read(r *bufio.Reader) error {
@@ -2059,8 +2065,8 @@ var errTooManyInterimResponses = errors.New("fasthttp: too many 1xx informationa
 // exposed through BodyStream without being fully buffered.
 // The caller must not read from or reuse r until BodyStream is fully read or
 // CloseBodyStream is called.
-// A body that StreamBodyIf returns false for is read as if StreamBody were
-// false, so maxBodySize applies to it.
+// SetStreamBodyIf limits this to some responses; maxBodySize applies to the
+// others.
 //
 // io.EOF is returned if r is closed before reading the first header byte.
 func (resp *Response) ReadLimitBody(r *bufio.Reader, maxBodySize int) error {
@@ -2109,7 +2115,7 @@ func (resp *Response) readLimitBody(r *bufio.Reader, maxBodySize int, head, conn
 	}
 
 	// A response without a body can't have trailers, and a body stream reads
-	// its own. StreamBodyIf may have left a body buffered under StreamBody.
+	// its own. streamBodyIf may have left a body buffered under StreamBody.
 	if resp.Header.ContentLength() == -1 && resp.bodyStream == nil && !resp.mustSkipBody() {
 		err = resp.Header.ReadTrailer(r)
 		if err != nil {
@@ -2131,8 +2137,8 @@ func (resp *Response) readLimitBody(r *bufio.Reader, maxBodySize int, head, conn
 // exposed through BodyStream without being fully buffered.
 // The caller must not read from or reuse r until BodyStream is fully read or
 // CloseBodyStream is called.
-// A body that StreamBodyIf returns false for is read as if StreamBody were
-// false, so maxBodySize applies to it.
+// SetStreamBodyIf limits this to some responses; maxBodySize applies to the
+// others.
 func (resp *Response) ReadBody(r *bufio.Reader, maxBodySize int) (err error) {
 	bodyBuf := resp.bodyBuffer()
 	bodyBuf.Reset()
@@ -2143,7 +2149,7 @@ func (resp *Response) ReadBody(r *bufio.Reader, maxBodySize int) (err error) {
 		// parser leaves this out for 'Connection: Upgrade', which may have no body.
 		resp.Header.SetConnectionClose()
 	}
-	if resp.StreamBody && (resp.StreamBodyIf == nil || resp.StreamBodyIf(&resp.Header)) {
+	if resp.StreamBody && (resp.streamBodyIf == nil || resp.streamBodyIf(&resp.Header)) {
 		resp.bodyStream = acquireResponseStream(bodyBuf, r, &resp.Header)
 		return nil
 	}
