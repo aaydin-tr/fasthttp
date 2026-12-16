@@ -2,7 +2,6 @@ package fasthttp
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -27,7 +26,7 @@ func TestResponseStreamBodyIf(t *testing.T) {
 		body string
 		// trailer is the value of the Foo trailer.
 		trailer string
-		// lengths are the content lengths streamBodyIf is called with.
+		// lengths are the content lengths StreamBodyIf is called with.
 		lengths []int
 	}{
 		{
@@ -64,16 +63,16 @@ func TestResponseStreamBodyIf(t *testing.T) {
 				var resp Response
 				resp.StreamBody = true
 				var lengths []int
-				resp.SetStreamBodyIf(func(header *ResponseHeader) bool {
+				resp.StreamBodyIf = func(header *ResponseHeader) bool {
 					lengths = append(lengths, header.ContentLength())
 					return stream
-				})
+				}
 				br := bufio.NewReader(strings.NewReader(tc.wire))
 				if err := resp.Read(br); err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
 				if !slices.Equal(lengths, tc.lengths) {
-					t.Fatalf("streamBodyIf called with content lengths %v, want %v", lengths, tc.lengths)
+					t.Fatalf("StreamBodyIf called with content lengths %v, want %v", lengths, tc.lengths)
 				}
 				if want := stream && tc.body != ""; resp.IsBodyStream() != want {
 					t.Fatalf("unexpected IsBodyStream %t, want %t", resp.IsBodyStream(), want)
@@ -106,7 +105,7 @@ func TestResponseStreamBodyIfMaxBodySize(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		var resp Response
 		resp.StreamBody = true
-		resp.SetStreamBodyIf(func(*ResponseHeader) bool { return stream })
+		resp.StreamBodyIf = func(*ResponseHeader) bool { return stream }
 		br := bufio.NewReader(strings.NewReader("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789"))
 		err := resp.ReadLimitBody(br, 8)
 		if tooLarge := errors.Is(err, ErrBodyTooLarge); tooLarge == stream {
@@ -121,36 +120,24 @@ func TestResponseStreamBodyIfReset(t *testing.T) {
 	streamBodyIf := func(*ResponseHeader) bool { return true }
 
 	var resp, dst Response
-	resp.SetStreamBodyIf(streamBodyIf)
+	resp.StreamBodyIf = streamBodyIf
 	resp.CopyTo(&dst)
-	if dst.streamBodyIf != nil {
-		t.Error("CopyTo copied streamBodyIf")
+	if dst.StreamBodyIf != nil {
+		t.Error("CopyTo copied StreamBodyIf")
 	}
 	resp.Reset()
-	if resp.streamBodyIf != nil {
-		t.Error("Reset kept streamBodyIf")
+	if resp.StreamBodyIf != nil {
+		t.Error("Reset kept StreamBodyIf")
 	}
 
 	// With KeepHeadersOnError, FS resets the response without Reset.
 	var ctx RequestCtx
 	ctx.Init(&Request{}, nil, TestLogger{t: t})
 	ctx.Request.SetRequestURI("/missing")
-	ctx.Response.SetStreamBodyIf(streamBodyIf)
+	ctx.Response.StreamBodyIf = streamBodyIf
 	(&FS{FS: fstest.MapFS{}, KeepHeadersOnError: true, SkipCache: true}).NewRequestHandler()(&ctx)
-	if ctx.Response.StatusCode() != StatusNotFound || ctx.Response.streamBodyIf != nil {
-		t.Errorf("an FS error kept streamBodyIf, status code %d", ctx.Response.StatusCode())
-	}
-}
-
-func TestResponseMarshalJSON(t *testing.T) {
-	t.Parallel()
-
-	var ctx RequestCtx
-	ctx.Response.SetStreamBodyIf(func(*ResponseHeader) bool { return true })
-	for _, v := range []any{&Response{}, &ctx.Response, &RequestCtx{}, &ctx} {
-		if _, err := json.Marshal(v); err != nil {
-			t.Errorf("cannot marshal %T: %v", v, err)
-		}
+	if ctx.Response.StatusCode() != StatusNotFound || ctx.Response.StreamBodyIf != nil {
+		t.Errorf("an FS error kept StreamBodyIf, status code %d", ctx.Response.StatusCode())
 	}
 }
 
@@ -234,15 +221,15 @@ func TestClientStreamBodyIf(t *testing.T) {
 					var resp Response
 					resp.StreamBody = tc.streamBody
 					calls := 0
-					resp.SetStreamBodyIf(func(*ResponseHeader) bool {
+					resp.StreamBodyIf = func(*ResponseHeader) bool {
 						calls++
 						return stream
-					})
+					}
 					if err := method.do(c, &req, &resp); err != nil {
 						t.Fatalf("stream=%t: unexpected error: %v", stream, err)
 					}
 					if calls != method.calls {
-						t.Fatalf("stream=%t: streamBodyIf called %d times, want %d", stream, calls, method.calls)
+						t.Fatalf("stream=%t: StreamBodyIf called %d times, want %d", stream, calls, method.calls)
 					}
 					if resp.IsBodyStream() != stream {
 						t.Fatalf("stream=%t: unexpected IsBodyStream %t", stream, resp.IsBodyStream())

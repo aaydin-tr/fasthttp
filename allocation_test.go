@@ -59,7 +59,7 @@ func TestAllocationClient(t *testing.T) {
 	c := &Client{}
 	url := "http://test:test@" + ln.Addr().String() + "/foo?bar=baz"
 
-	// A response that SetStreamBodyIf keeps buffered costs what one without
+	// A response that StreamBodyIf keeps buffered costs what one without
 	// streaming does.
 	for _, streamBodyIf := range []bool{false, true} {
 		n := testing.AllocsPerRun(100, func() {
@@ -70,7 +70,7 @@ func TestAllocationClient(t *testing.T) {
 			req.Header.Add("Foo", "bar")
 			if streamBodyIf {
 				res.StreamBody = true
-				res.SetStreamBodyIf(func(*ResponseHeader) bool { return false })
+				res.StreamBodyIf = func(*ResponseHeader) bool { return false }
 			}
 			if err := c.Do(req, res); err != nil {
 				t.Fatal(err)
@@ -81,7 +81,7 @@ func TestAllocationClient(t *testing.T) {
 		})
 
 		if n != 0 {
-			t.Fatalf("streamBodyIf=%t: expected 0 allocations, got %f", streamBodyIf, n)
+			t.Fatalf("StreamBodyIf=%t: expected 0 allocations, got %f", streamBodyIf, n)
 		}
 	}
 }
