@@ -179,11 +179,13 @@ type Response struct {
 	// StreamBodyIf returns.
 	//
 	// Read, ReadLimitBody and the client methods don't call StreamBodyIf for
-	// a response without a body: a response to a HEAD request, a 1xx, 204 or
-	// 304 response, a 2xx response to CONNECT, or any response when SkipBody
-	// is set. ReadBody doesn't check for these, so calling it directly calls
-	// StreamBodyIf for them too. PipelineClient never calls it, because it
-	// buffers every body.
+	// a 1xx, 204 or 304 response, nor for any response when SkipBody is set.
+	// Only the client methods know the request method, so only they also
+	// skip it for a response to a HEAD request and for a 2xx response to
+	// CONNECT: Read and ReadLimitBody call StreamBodyIf for these unless
+	// SkipBody is set. ReadBody checks none of this, so calling it directly
+	// calls StreamBodyIf for all of them. PipelineClient never calls it,
+	// because it buffers every body.
 	//
 	// Reset clears StreamBodyIf and CopyTo doesn't copy it. The clients keep
 	// it across the retries and redirects of one call.
